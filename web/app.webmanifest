@@ -1,0 +1,14 @@
+{
+  "name":"К сроку — план на день", "short_name":"К сроку",
+  "description":"Сообщения, задачи и идеи в одном расписании",
+  "lang":"ru", "id":"./", "start_url":"./", "scope":"./",
+  "display":"standalone", "background_color":"#ffffff", "theme_color":"#ffffff",
+  "categories":["productivity","education"],
+  "icons":[
+    {"src":"./icon-192.png","type":"image/png","sizes":"192x192"},
+    {"src":"./icon-512.png","type":"image/png","sizes":"512x512"},
+    {"src":"./maskable.png","type":"image/png","sizes":"512x512","purpose":"maskable"}
+  ],
+  "share_target":{"action":"./share","method":"POST","enctype":"multipart/form-data","params":{"title":"title","text":"text","url":"url"}},
+  "shortcuts":[{"name":"Добавить","url":"./#add"},{"name":"Заметки","url":"./#notes"}]
+}
