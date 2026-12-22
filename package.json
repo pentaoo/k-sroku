@@ -1,6 +1,6 @@
 {
   "name": "k-sroku",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "К сроку — из сообщения в план на день",
   "type": "module",
@@ -11,7 +11,7 @@
     "start": "node server/main.js",
     "build": "node tools/build.js",
     "test": "node --test tests/*.test.js",
-    "e2e": "node tests/browser.js"
+    "e2e": "node tests/browser.js && node tests/mini.js"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.1",

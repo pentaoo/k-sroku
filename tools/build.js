@@ -11,7 +11,7 @@ const version = JSON.parse(read('package.json')).version
 const write = (p, x) => fs.writeFileSync(dest + p, x)
 const raw = process.argv.includes('--raw')
 fs.mkdirSync(dest, { recursive: true })
-const names = `sun calendar-days layers notebook history search download settings circle-x plus chevron-right chevron-left sparkles check ellipsis calendar-clock calendar-plus zap play lightbulb arrow-up-right calendar-arrow-down notebook-pen mic arrow-up list-filter check-check inbox x refresh-cw pencil trash-2 hard-drive database clock upload messages-square smartphone timer circle-check mail square file-text chevrons-up-down`
+const names = `menu chevron-down sun calendar-days layers notebook history search download settings circle-x plus chevron-right chevron-left sparkles check ellipsis calendar-clock calendar-plus zap play lightbulb arrow-up-right calendar-arrow-down notebook-pen mic arrow-up list-filter check-check inbox x refresh-cw pencil trash-2 hard-drive database clock upload messages-square smartphone timer circle-check mail square file-text chevrons-up-down`
 const icons = {}
 for (const name of names.split(' ')) {
   const svg = read('node_modules/lucide-static/icons/' + name + '.svg')

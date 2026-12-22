@@ -24,10 +24,47 @@ export function database(path, now, seed = true) {
       throw e
     }
   }
+  // Keep the source cursor and inbox in the same transaction, independently
+  // of any standalone bot offset. Removing a message never re-imports it.
+  let journal
+  function sync() {
+    if (!journal) return
+    const cursor = JSON.parse(db.prepare('SELECT data FROM source_cursor WHERE id=1').get().data)
+    const update = journal.read(cursor, 50 - state().inbox.length)
+    if (!update) return
+    const { items, ...next } = update
+    if (!items.length && JSON.stringify(cursor) === JSON.stringify(next)) return
+    atomic(() => {
+      if (items.length) {
+        const s = state()
+        const existing = new Set(s.inbox.map((item) => item.id))
+        for (const item of items) if (!existing.has(item.id)) s.inbox.unshift(item)
+        s.rev++
+        put.run(JSON.stringify(validate(s)))
+      }
+      db.prepare('UPDATE source_cursor SET data=? WHERE id=1').run(JSON.stringify(next))
+    })
+  }
   return {
-    state,
+    attach(source, start = source.latest()) {
+      if (!Number.isSafeInteger(start) || start < 0) throw Error('Неверная граница журнала.')
+      db.exec(
+        'CREATE TABLE IF NOT EXISTS source_cursor (id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL)',
+      )
+      db.prepare('INSERT OR IGNORE INTO source_cursor VALUES (1,?)').run(
+        JSON.stringify({ last: start, wait: [] }),
+      )
+      journal = source
+    },
+    state: () => {
+      sync()
+      return state()
+    },
     offset,
-    close: () => db.close(),
+    close: () => {
+      journal?.close()
+      db.close()
+    },
     change: (cmd, rev) =>
       atomic(() => {
         const old = state()

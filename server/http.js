@@ -14,28 +14,31 @@ const types = {
   txt: 'text/plain',
 }
 const assets = new Map()
-for (const file of [
-  'index.html',
-  'app.js',
-  'style.css',
-  'ru.woff2',
-  'latin.woff2',
-  'logo.svg',
-  'flight.svg',
-  'mobile.svg',
-  'app.webmanifest',
-  'icon-192.png',
-  'icon-512.png',
-  'maskable.png',
-  'licenses.txt',
-]) {
-  let raw = readFileSync(new URL('../docs/' + file, import.meta.url))
-  if (file === 'index.html')
-    raw = Buffer.from(raw.toString().replace('data-mode="device"', 'data-mode="server"'))
-  const type = types[file.split('.').pop()]
-  const etag = '"' + createHash('sha256').update(raw).digest('hex').slice(0, 24) + '"'
-  assets.set('/' + file, { raw, type, etag, gzip: /png|woff2/.test(type) ? null : gzipSync(raw) })
+export function loadAssets() {
+  for (const file of [
+    'index.html',
+    'app.js',
+    'style.css',
+    'ru.woff2',
+    'latin.woff2',
+    'logo.svg',
+    'flight.svg',
+    'mobile.svg',
+    'app.webmanifest',
+    'icon-192.png',
+    'icon-512.png',
+    'maskable.png',
+    'licenses.txt',
+  ]) {
+    let raw = readFileSync(new URL('../docs/' + file, import.meta.url))
+    if (file === 'index.html')
+      raw = Buffer.from(raw.toString().replace('data-mode="device"', 'data-mode="server"'))
+    const type = types[file.split('.').pop()]
+    const etag = '"' + createHash('sha256').update(raw).digest('hex').slice(0, 24) + '"'
+    assets.set('/' + file, { raw, type, etag, gzip: /png|woff2/.test(type) ? null : gzipSync(raw) })
+  }
 }
+loadAssets()
 function fail(code, message) {
   throw Object.assign(Error(message), { status: code })
 }

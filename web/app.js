@@ -1,7 +1,16 @@
 import { day, shift, when, hm, minutes, clock, duration, uid, pad } from './time.js'
 import { load, submit, remote, info, now, request } from './storage.js'
 import { parseInput } from './intake.js'
-import { preview, quick, validate, examples, adaptToEvent, stripExamples } from './model.js'
+import {
+  preview,
+  quick,
+  allTasks,
+  idea,
+  validate,
+  examples,
+  adaptToEvent,
+  stripExamples,
+} from './model.js'
 import { calendar } from './calendar.js'
 import {
   esc,
@@ -11,6 +20,7 @@ import {
   row,
   dot,
   render,
+  miniCal,
   projectTile,
   noteTile,
   taskRow,
@@ -25,7 +35,7 @@ const $ = (q, root = document) => root.querySelector(q)
 const app = $('#app'),
   dialog = $('#modal')
 let s,
-  v = { page: 'today', date: day(now()), month: null, hide: false },
+  v = { page: 'today', date: day(now()), month: null, hide: true },
   pending = false,
   installPrompt
 let draft,
@@ -34,7 +44,6 @@ let draft,
   warning = '',
   timer,
   dirty = false,
-  captured = '',
   lastFocus,
   refreshNeeded = false
 const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('ks-updates') : null
@@ -75,18 +84,8 @@ function fail(e) {
   if (e.status === 409) el.insertAdjacentHTML('beforeend', button('refresh', 'refresh-cw', 'Обновить'))
   el.scrollIntoView({ block: 'nearest' })
 }
-function autosize(el) {
-  el.style.height = 'auto'
-  el.style.height = Math.min(144, el.scrollHeight) + 'px'
-}
 function paint() {
-  app.innerHTML = render(s, v, now())
-  const t = $('#capture textarea')
-  if (t && matchMedia('(max-width:700px)').matches) t.placeholder = 'Сообщение или идея…'
-  if (t && captured) {
-    t.value = captured
-    autosize(t)
-  }
+  app.innerHTML = render(s, v, now(), info)
   tick()
 }
 function go(page, date = day(now())) {
@@ -116,15 +115,14 @@ function close() {
   warning = ''
   if (refreshNeeded) queueMicrotask(refresh)
 }
-async function commit(cmd, message, after, keepCapture = false) {
+async function commit(cmd, message, after) {
   if (pending) return
   pending = true
-  if (inbox) cmd.inbox = inbox
+  if (inbox && ['plan', 'note', 'block'].includes(cmd.type)) cmd.inbox = inbox
   dialog.setAttribute('aria-busy', 'true')
   try {
     s = await submit(cmd, s.rev)
     channel?.postMessage(s.rev)
-    if (!keepCapture) captured = ''
     close()
     if (after) after()
     else paint()
@@ -150,18 +148,21 @@ function exportICS(id) {
   download('k-sroku.ics', calendar(s, id), 'text/calendar;charset=utf-8')
   notice('Скачан снимок открытых дел для календаря')
 }
-function add(value = captured) {
+function add(value = '') {
   parsed = null
   draft = null
   show(
-    inbox ? 'Сообщение из Telegram' : 'Добавить',
-    `
-   <div class="switches">${button('newProject', 'layers', 'Проект', 'secondary')}${button('newNote', 'notebook', 'Заметка', 'secondary')}${button('newBlock', 'calendar-plus', 'Событие', 'secondary')}</div>
-   <label>Сообщение или список дел<textarea name="source" rows="6" required maxlength="6000" placeholder="Например, подготовить отчёт 40 мин к пятнице">${esc(value)}</textarea></label>
-   <div class="across">${button('example', 'sparkles', 'Вставить пример', 'plain blue')}${ib('voice', 'mic', 'Записать голосом')}</div>
-   <p class="hint">Укажите общий срок в конце списка. Для переноса напишите название проекта и новый срок.</p>
-   ${footer('Разобрать', remote && info.ai ? button('ai', 'sparkles', 'Через Qwen', 'secondary') : '')}`,
-    'textarea',
+    inbox ? 'Из Telegram' : 'Новое дело',
+    `<label class="compose"><textarea name="source" aria-label="Сообщение или список дел" rows="4" required maxlength="6000" placeholder="Например, отправить макет завтра до 17:00">${esc(value)}</textarea></label>
+     <div class="across">${inbox ? button('newNote', 'notebook', 'В заметки', 'plain blue') : button('example', 'sparkles', 'Вставить пример', 'plain blue')}${ib('voice', 'mic', 'Записать голосом')}</div>
+     ${footer('Разобрать')}
+     <details class="more"><summary>Другие варианты</summary>
+       ${remote && info.ai ? row('ai', 'sparkles', 'Разобрать через Qwen') : ''}
+       ${!inbox ? row('newNote', 'notebook', 'Записать заметку') : ''}
+       ${row('newProject', 'layers', 'Создать проект')}
+       ${row('newBlock', 'calendar-plus', 'Добавить событие')}
+     </details>`,
+    value ? null : 'textarea',
     'intake',
   )
 }
@@ -179,7 +180,14 @@ function startDraft(input, ai) {
   if (parsed.kind === 'block') return openBlock(null, parsed)
   warning = parsed.warning
   const same = s.projects.find((p) => p.source?.trim() === value)
-  if (same) return openProject(same)
+  if (same) {
+    if (!inbox) return openProject(same)
+    const duplicate = inbox
+    inbox = undefined
+    return ask('Уже в плане', 'Убрать повторное сообщение из входящих?', 'Убрать', () =>
+      commit({ type: 'remove', list: 'inbox', id: duplicate }, 'Убрано'),
+    )
+  }
   if (parsed.isUpdate && s.projects.length) {
     if (parsed.target) return transfer(parsed.target)
     return chooseProject()
@@ -248,17 +256,19 @@ function editor(focus = false) {
     ${p.source ? `<details><summary>Исходное сообщение</summary><blockquote>${esc(p.source)}</blockquote></details>` : ''}
     ${warning ? '<p class="warn">' + esc(warning) + '</p>' : ''}
     ${dateChange ? `<div class="info">Было ${when(old.due, day(now())).toLowerCase()}<br>Станет ${when(p.due, day(now())).toLowerCase()}</div>` : ''}
-    ${textField('Проект', 'title', p.title, 'maxlength="90" placeholder="По умолчанию — первое дело"')}
-    <fieldset class="colors"><legend>Цвет проекта</legend>${['Синий', 'Сиреневый', 'Оранжевый', 'Зелёный', 'Розовый', 'Бирюзовый'].map((n, i) => `<label class="c${i}" title="${n}"><input type="radio" aria-label="${n}" name="color" value="${i}" ${i === p.color ? 'checked' : ''}><span></span></label>`).join('')}</fieldset>
     <div class="pair">${textField('Срок', 'date', day(p.due), 'type="date" required')}${textField('До', 'time', hm(p.due), 'type="time" required')}</div>
-    <details class="startDay" ${p.earliest ? 'open' : ''}><summary>Когда можно начать</summary>${textField('Не раньше', 'earliest', p.earliest || '', 'type="date"')}</details>
     <div class="editlist"><div class="editrow titles"><span>Дела</span><span>Минуты</span></div>
       <div id="jobs">${p.tasks.map(fields).join('')}</div>${button('addJob', 'plus', 'Добавить дело', 'plain blue')}</div>
+    <details class="more" ${p.earliest ? 'open' : ''}><summary>Настройки проекта</summary>
+    ${textField('Проект', 'title', p.title, 'maxlength="90" placeholder="По умолчанию — первое дело"')}
+    <fieldset class="colors"><legend>Цвет проекта</legend>${['Синий', 'Сиреневый', 'Оранжевый', 'Зелёный', 'Розовый', 'Бирюзовый'].map((n, i) => `<label class="c${i}" title="${n}"><input type="radio" aria-label="${n}" name="color" value="${i}" ${i === p.color ? 'checked' : ''}><span></span></label>`).join('')}</fieldset>
+    <details class="startDay" ${p.earliest ? 'open' : ''}><summary>Когда можно начать</summary>${textField('Не раньше', 'earliest', p.earliest || '', 'type="date"')}</details>
     <label class="tick"><input type="checkbox" name="flex" ${p.flex ? 'checked' : ''}> Порядок можно менять</label>
+</details>
     ${old ? '' : clearUI()}
     ${footer('Составить план', parsed ? button('backMessage', 'chevron-left', 'Сообщение') : button('cancel', '', 'Отмена'))}
    `,
-    focus ? '[name="title"]' : null,
+    focus ? '[name="job"]' : null,
     'edit',
   )
   dirty = true
@@ -289,7 +299,10 @@ function review() {
   if (!draft.title) draft.title = draft.tasks[0]?.title.slice(0, 90) || ''
   const output = preview(s, draft, now(), draft.clearExamples)
   if (output.error) {
-    if (output.reordered) $('[name="flex"]').parentElement.classList.add('warn')
+    if (output.reordered) {
+      $('#edit .more').open = true
+      $('[name="flex"]').parentElement.classList.add('warn')
+    }
     throw new Error(output.error)
   }
   const old = project(draft.id)
@@ -365,7 +378,7 @@ function settings() {
    ${row('backup', 'download', 'Сохранить копию данных')}
    ${row('restore', 'upload', 'Загрузить копию')}
    ${row('connection', 'messages-square', 'Telegram и локальный ИИ')}
-   ${row('install', 'smartphone', 'Установить приложение')}
+   ${info.harness ? '' : row('install', 'smartphone', 'Установить приложение')}
    ${hasExamples() ? row('samples', 'circle-x', 'Убрать примеры') : s.projects.length || s.notes.length || s.blocks.length ? '' : row('seed', 'sparkles', 'Загрузить пример дня')}
    ${row('clear', 'trash-2', 'Очистить данные')}
    <p class="hint">Часовой пояс · ${esc(info.zone)}<br>К сроку · ${VERSION}</p>`,
@@ -435,6 +448,11 @@ function getBackup() {
   input.click()
 }
 function connection() {
+  if (info.harness)
+    return show(
+      'Харнес подключён',
+      `<p>Перешлите сообщение в личный чат с Харнесом. Откройте «К сроку» и нажмите «Разобрать». В план попадёт только то, что вы сохраните.</p><p>Подходят текст, подпись к файлу и расшифрованное голосовое. Для синхронизации оставьте Mac включённым.</p><p>Qwen · ${info.ai ? 'доступна' : 'выключена'}<br>Whisper · ${info.voice ? 'доступен' : 'выключен'}</p>`,
+    )
   const withServer = remote
     ? `<div class="info">Qwen · ${info.ai ? 'подключение настроено' : 'выключена'}<br>Whisper · ${info.voice ? 'подключение настроено' : 'выключен'}<br>Telegram · ${info.telegram ? 'бот настроен' : 'не подключён'}</div>`
     : ''
@@ -474,15 +492,25 @@ function search(q = '') {
   $('#found').innerHTML =
     items.join('') || '<p class="hint">Ничего не найдено. Попробуйте другое слово.</p>'
 }
-function menuDay() {
+function chooseDate() {
   show(
-    dateTitle(v.date),
-    row('newProject', 'plus', 'Создать проект') +
+    'Выберите день',
+    miniCal(v, allTasks(s), day(now()), s.blocks) + button('today', 'sun', 'Сегодня', 'plain blue'),
+  )
+}
+function menuDay() {
+  const saved = idea(s, now())
+  show(
+    'Меню',
+    (s.inbox.length ? row('inbox', 'inbox', 'Из Telegram · ' + s.inbox.length) : '') +
+      row('quick', 'timer', 'Есть 15 минут?') +
       row('newBlock', 'calendar-plus', 'Добавить событие') +
-      row('blocks', 'calendar-clock', 'Занятое время') +
-      row('hours', 'clock', 'Рабочее время') +
-      row('quick', 'zap', 'Найти дело на 15 минут') +
-      row('export', 'calendar-arrow-down', 'Скачать календарь'),
+      (saved ? row('note', 'lightbulb', 'Вспомнить идею', '', idAttr(saved)) : '') +
+      row('history', 'history', 'Изменения') +
+      row('export', 'calendar-arrow-down', 'Скачать календарь') +
+      row('settings', 'settings', 'Настройки') +
+      (remote ? '' : row('install', 'download', 'Установить приложение')) +
+      (hasExamples() ? row('samples', 'circle-x', 'Убрать примеры') : ''),
   )
 }
 let actionConfirm
@@ -507,7 +535,7 @@ function remove(list, id) {
       ? 'Будут удалены все дела проекта и его история.'
       : 'Восстановить эту запись будет нельзя.',
     'Удалить',
-    () => commit({ type: 'remove', list, id }, 'Удалено', null, true),
+    () => commit({ type: 'remove', list, id }, 'Удалено'),
   )
 }
 function taskMenu(p, t) {
@@ -578,7 +606,7 @@ async function smart() {
   } catch (e) {
     if (el.isConnected) {
       el.disabled = false
-      el.textContent = 'Через Qwen'
+      el.textContent = 'Разобрать через Qwen'
       fail(new Error('Qwen не ответила. Кнопка «Разобрать» работает без модели.'))
     }
   }
@@ -587,6 +615,7 @@ function analyze(value) {
   if (!value.trim()) return add()
   if (remote && info.ai && value.length > 110 && !value.includes('\n')) {
     add(value)
+    $('details.more', dialog).open = true
     return smart()
   }
   startDraft(value)
@@ -610,13 +639,16 @@ async function act(name, el) {
     case 'prev':
     case 'next':
       return go(v.page, shift(v.date, name === 'prev' ? -7 : 7))
+    case 'calendar':
+      v.month = null
+      return chooseDate()
     case 'monthBack':
     case 'monthNext': {
       v.month = shift((v.month || v.date.slice(0, 7)) + '-01', name === 'monthBack' ? -1 : 32).slice(
         0,
         7,
       )
-      paint()
+      chooseDate()
       $('[data-act=' + name + ']')?.focus({ preventScroll: true })
       return
     }
@@ -656,11 +688,8 @@ async function act(name, el) {
       return updateJobs()
     case 'filter': {
       v.hide = !v.hide
-      const button = $('.sectionhead .filter')
-      $('.tasks').classList.toggle('hide-done', v.hide)
-      button.setAttribute('aria-pressed', String(v.hide))
-      button.lastChild.nodeValue = v.hide ? 'Открытые' : 'Все дела'
-      if (el !== button) button.focus({ preventScroll: true })
+      paint()
+      $('[data-act=filter]')?.focus({ preventScroll: true })
       return
     }
     case 'dayMenu':
@@ -671,16 +700,11 @@ async function act(name, el) {
       return taskMenu(p, t)
     case 'toggle': {
       const fromProject = dialog.open
-      return commit(
-        { type: 'toggle', project: pid, id },
-        t.done ? 'В плане' : 'Дело выполнено',
-        () => {
-          paint()
-          if (fromProject) openProject(project(pid))
-          else $('[data-act=toggle][data-id="' + id + '"]')?.focus({ preventScroll: true })
-        },
-        true,
-      )
+      return commit({ type: 'toggle', project: pid, id }, t.done ? 'В плане' : 'Дело выполнено', () => {
+        paint()
+        if (fromProject) openProject(project(pid))
+        else $('[data-act=toggle][data-id="' + id + '"]')?.focus({ preventScroll: true })
+      })
     }
     case 'quick': {
       const a = [15, 30, 60].map((n) => quick(s, now(), n)).filter(Boolean)
@@ -715,8 +739,15 @@ async function act(name, el) {
       if (!val) throw new Error('Введите текст записи.')
       return add(val)
     }
-    case 'newBlock':
-      return openBlock()
+    case 'newBlock': {
+      const source = $('[name=source]')?.value.trim()
+      return openBlock(
+        null,
+        source
+          ? parseInput(source, s.inbox.find((n) => n.id === inbox)?.at || now(), s.projects, s.hours.to)
+          : undefined,
+      )
+    }
     case 'block':
       return openBlock(s.blocks.find((b) => b.id === id))
     case 'blocks':
@@ -778,7 +809,7 @@ async function act(name, el) {
         'Убрать примеры?',
         'Планы и заметки, которые вы добавили сами, останутся.',
         'Убрать',
-        () => commit({ type: 'examples' }, 'Примеры убраны', null, true),
+        () => commit({ type: 'examples' }, 'Примеры убраны'),
       )
     case 'inbox':
       return show(
@@ -787,17 +818,25 @@ async function act(name, el) {
           .map(
             (n) =>
               '<div class="inline">' +
-              row('message', 'mail', n.text.slice(0, 110), '', idAttr(n)) +
+              row('parseMessage', 'mail', n.text.slice(0, 110), '', idAttr(n)) +
               ib('removeInbox', 'trash-2', 'Удалить', idAttr(n)) +
               '</div>',
           )
           .join(''),
       )
+    case 'parseMessage':
+      inbox = id
+      try {
+        return await analyze(s.inbox.find((n) => n.id === id).text)
+      } catch (error) {
+        if (!dialog.open) inbox = undefined
+        throw error
+      }
     case 'message':
       inbox = id
       return add(s.inbox.find((n) => n.id === id).text)
     case 'voice': {
-      const prev = $('[name=source]')?.value || captured
+      const prev = $('[name=source]')?.value || ''
       return voice.start(show, (text) => add([prev, text].filter(Boolean).join('\n')), fail)
     }
     case 'record':
@@ -832,8 +871,6 @@ async function submitForm(f) {
   const data = new FormData(f),
     value = Object.fromEntries(data)
   switch (f.getAttribute('id')) {
-    case 'capture':
-      return analyze(value.message)
     case 'intake':
       return startDraft(value.source)
     case 'edit':
@@ -854,12 +891,7 @@ async function submitForm(f) {
         go('notes'),
       )
     case 'hoursForm':
-      return commit(
-        { type: 'hours', value: { ...value, gap: +value.gap } },
-        'Рабочее время обновлено',
-        null,
-        true,
-      )
+      return commit({ type: 'hours', value: { ...value, gap: +value.gap } }, 'Рабочее время обновлено')
     case 'moveForEvent':
       return commit(pendingEvent, 'Событие и планы сохранены', () =>
         go('today', pendingEvent.value.date || v.date),
@@ -895,10 +927,6 @@ document.addEventListener('submit', (e) => {
 document.addEventListener('input', (e) => {
   if (e.target.id === 'query') search(e.target.value)
   if (e.target.name === 'repeat') $('[name=date]', dialog).disabled = e.target.checked
-  if (e.target.name === 'message') {
-    captured = e.target.value
-    autosize(e.target)
-  }
   if (dialog.open && e.target.id !== 'query') dirty = true
 })
 document.addEventListener('keydown', (e) => {
@@ -906,11 +934,6 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && dialog.open) {
     e.preventDefault()
     close()
-    return
-  }
-  if (e.key === 'Enter' && e.target.name === 'message' && !e.shiftKey) {
-    e.preventDefault()
-    e.target.form.requestSubmit()
     return
   }
   if (e.key === 'Enter' && e.target.name === 'source' && (e.ctrlKey || e.metaKey)) {
@@ -975,9 +998,29 @@ if (channel) channel.onmessage = () => refresh()
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) refresh()
 })
+// Tell Telegram that the shell can show loading and error states, even if
+// the private server is still waking up or the launch data has expired.
+function ready() {
+  try {
+    if (location.hash.includes('tgWebApp')) {
+      const origin = 'https://web.telegram.org'
+      for (const eventType of ['web_app_ready', 'web_app_expand']) {
+        if (window.TelegramWebviewProxy) window.TelegramWebviewProxy.postEvent(eventType, '{}')
+        else if (window.external?.notify)
+          window.external.notify(JSON.stringify({ eventType, eventData: {} }))
+        else if (window.parent !== window)
+          window.parent.postMessage(JSON.stringify({ eventType, eventData: {} }), origin)
+      }
+    }
+  } catch {}
+}
 async function init() {
   try {
-    s = await load()
+    s = await load().catch(async (error) => {
+      if (!remote || !(error instanceof TypeError)) throw error
+      await new Promise((resolve) => setTimeout(resolve, 900))
+      return load()
+    })
     timer = JSON.parse(sessionStorage.getItem('ks-timer') || 'null')
     v.date = day(now())
     paint()
@@ -997,16 +1040,6 @@ async function init() {
       navigator.serviceWorker
         .register('./sw.js')
         .catch(() => notice('Без сети приложение пока недоступно'))
-    if (h.includes('tgWebApp')) {
-      const origin = 'https://web.telegram.org'
-      for (const eventType of ['web_app_ready', 'web_app_expand']) {
-        if (window.TelegramWebviewProxy) window.TelegramWebviewProxy.postEvent(eventType, '{}')
-        else if (window.external?.notify)
-          window.external.notify(JSON.stringify({ eventType, eventData: {} }))
-        else if (window.parent !== window)
-          window.parent.postMessage(JSON.stringify({ eventType, eventData: {} }), origin)
-      }
-    }
   } catch (e) {
     console.error(e)
     app.innerHTML =
@@ -1021,15 +1054,25 @@ setInterval(() => {
   if (timer) tick()
 }, 1000)
 let lastDay = day(now())
-setInterval(() => {
-  const d = day(now())
-  if (!document.hidden && !dialog.open && !pending) {
-    if (d !== lastDay && v.date === lastDay) {
-      v.date = d
-      paint()
+let refreshing = false
+setInterval(
+  () => {
+    const d = day(now())
+    if (!document.hidden && !dialog.open && !pending) {
+      if (d !== lastDay && v.date === lastDay) {
+        v.date = d
+        if (s) paint()
+      }
+      lastDay = d
+      if (remote && info.telegram && s && !refreshing) {
+        refreshing = true
+        refresh().finally(() => {
+          refreshing = false
+        })
+      }
     }
-    lastDay = d
-    if (remote && info.telegram) refresh()
-  }
-}, 30000)
+  },
+  remote ? 5000 : 30000,
+)
+ready()
 init()

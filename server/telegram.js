@@ -19,7 +19,9 @@ export function verified(raw, token, owner, now = Math.floor(Date.now() / 1000))
       .sort(([a], [b]) => (a < b ? -1 : 1))
       .map(([k, v]) => k + '=' + v)
       .join('\n')
-    const secret = createHmac('sha256', 'WebAppData').update(token).digest()
+    const secret = Buffer.isBuffer(token)
+      ? token
+      : createHmac('sha256', 'WebAppData').update(token).digest()
     const expected = createHmac('sha256', secret).update(check).digest()
     return (
       timingSafeEqual(expected, Buffer.from(hash, 'hex')) &&

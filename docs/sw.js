@@ -1,4 +1,4 @@
-const CACHE="ks-v1-75a1bc46a90a2dd7",FILES=["index.html","app.js","style.css","ru.woff2","latin.woff2","logo.svg","flight.svg","mobile.svg","app.webmanifest","icon-192.png","icon-512.png","maskable.png"];
+const CACHE="ks-v1-546740aedd0706fb",FILES=["index.html","app.js","style.css","ru.woff2","latin.woff2","logo.svg","flight.svg","mobile.svg","app.webmanifest","icon-192.png","icon-512.png","maskable.png"];
 // CACHE and FILES are pinned to the content hash by tools/build.js
 const base = self.registration.scope
 const index = new URL('index.html', base).href
